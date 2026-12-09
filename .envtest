@@ -1,0 +1,5 @@
+DB_USER=user_name
+DB_PASSWORD=db_password
+DB_HOST=db_host_ip
+DB_PORT=db_port
+DB_NAME=db_name

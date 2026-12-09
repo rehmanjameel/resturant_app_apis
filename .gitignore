@@ -1,0 +1,4 @@
+.idea
+.venv
+.env
+restaurant_test.db
