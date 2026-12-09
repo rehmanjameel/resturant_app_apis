@@ -1,38 +1,25 @@
 
-
-from fastapi import FastAPI, Depends, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy.orm import Session, joinedload
-from sqlalchemy import select
+from contextlib import asynccontextmanager
 from decimal import Decimal
 import hashlib
 import json
 
+from fastapi import FastAPI, Depends, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
 import models
 import schemas
-
 from database import Base, engine, get_db, SessionLocal
 
 
-app = FastAPI(title="Restaurant Test API", version="1.0.0")
-
-# Allow Android emulator/device during local testing.
-# Restrict this properly before production deployment.
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
-@app.on_event("startup")
-def startup():
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Create test database tables.
     Base.metadata.create_all(bind=engine)
 
-    # Temporary demonstration products.
-    # These are NOT the restaurant's confirmed menu or prices.
+    # Insert demonstration products only when the database is empty.
     db = SessionLocal()
     try:
         if db.scalar(select(models.Product.id).limit(1)) is None:
@@ -57,6 +44,25 @@ def startup():
     finally:
         db.close()
 
+    yield
+
+
+app = FastAPI(
+    title="Restaurant Test API",
+    version="1.0.0",
+    lifespan=lifespan
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ---------------- HEALTH ----------------
 
 @app.get("/api/health")
 def health():
@@ -73,12 +79,16 @@ def health():
     "/api/products",
     response_model=list[schemas.ProductResponse]
 )
+def get_products(db: Session = Depends(get_db)):
+    return db.scalars(
+        select(models.Product)
+        .where(models.Product.is_active == True)
+        .order_by(models.Product.id)
+    ).all()
 
-# ---------------- MENU VERSION ----------------
 
 @app.get("/api/menu-version")
 def get_menu_version(db: Session = Depends(get_db)):
-
     products = db.scalars(
         select(models.Product)
         .where(models.Product.is_active == True)
@@ -104,18 +114,7 @@ def get_menu_version(db: Session = Depends(get_db)):
         serialized_data.encode("utf-8")
     ).hexdigest()
 
-    return {
-        "version": version
-    }
-
-def get_products(db: Session = Depends(get_db)):
-    products = db.scalars(
-        select(models.Product)
-        .where(models.Product.is_active == True)
-        .order_by(models.Product.id)
-    ).all()
-
-    return products
+    return {"version": version}
 
 
 @app.get(
@@ -152,7 +151,6 @@ def create_order(
         order_total = Decimal("0.00")
 
         for requested_item in request.items:
-
             product = db.get(
                 models.Product,
                 requested_item.product_id
@@ -161,7 +159,10 @@ def create_order(
             if not product or not product.is_active:
                 raise HTTPException(
                     status_code=400,
-                    detail=f"Product {requested_item.product_id} is unavailable"
+                    detail=(
+                        f"Product {requested_item.product_id} "
+                        "is unavailable"
+                    )
                 )
 
             quantity = requested_item.quantity
@@ -216,11 +217,11 @@ def get_order(
     order_id: int,
     db: Session = Depends(get_db)
 ):
-    order = db.scalar(
+    order = db.execute(
         select(models.RestaurantOrder)
         .options(joinedload(models.RestaurantOrder.items))
         .where(models.RestaurantOrder.id == order_id)
-    )
+    ).unique().scalar_one_or_none()
 
     if not order:
         raise HTTPException(
@@ -238,11 +239,11 @@ def get_receipt(
     order_id: int,
     db: Session = Depends(get_db)
 ):
-    order = db.scalar(
+    order = db.execute(
         select(models.RestaurantOrder)
         .options(joinedload(models.RestaurantOrder.items))
         .where(models.RestaurantOrder.id == order_id)
-    )
+    ).unique().scalar_one_or_none()
 
     if not order:
         raise HTTPException(
